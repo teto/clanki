@@ -2,7 +2,7 @@
 
 This module provides:
 - Audio placeholder parsing and icon substitution
-- macOS audio playback via afplay
+- Cross-platform audio playback (macOS via afplay, Linux via aplay/paplay/mpv/ffplay)
 - Playback availability detection
 """
 
@@ -132,32 +132,58 @@ def resolve_audio_files(
     return resolved
 
 
-# Module-level cache for afplay availability
-_afplay_available: bool | None = None
+# Module-level cache for audio availability
+_audio_available: bool | None = None
+_audio_player_command: str | None = None
 
 
-def _check_afplay_available() -> bool:
-    """Check if afplay binary is available (macOS only)."""
-    global _afplay_available
-    if _afplay_available is not None:
-        return _afplay_available
+def _check_audio_available() -> tuple[bool, str | None]:
+    """Check if audio playback is available and return the command to use.
+    
+    Returns:
+        Tuple of (available, command) where command is the player command if available.
+    """
+    global _audio_available, _audio_player_command
+    if _audio_available is not None:
+        return (_audio_available, _audio_player_command)
 
-    # afplay is only available on macOS
-    if sys.platform != "darwin":
-        _afplay_available = False
-        return False
-
-    _afplay_available = shutil.which("afplay") is not None
-    return _afplay_available
+    # Try different audio players based on platform
+    if sys.platform == "darwin":
+        # macOS: use afplay (built-in)
+        if shutil.which("afplay") is not None:
+            _audio_available = True
+            _audio_player_command = "afplay"
+            return (True, "afplay")
+    elif sys.platform.startswith("linux"):
+        # Linux: try common audio players in order of preference
+        players_to_try = [
+            "paplay",  # PulseAudio (common on modern Linux)
+            "aplay",   # ALSA (widely available)
+            "mpv",     # Media Player (supports many formats)
+            "ffplay",  # FFmpeg player
+            "play",    # SoX player
+        ]
+        
+        for player in players_to_try:
+            if shutil.which(player) is not None:
+                _audio_available = True
+                _audio_player_command = player
+                return (True, player)
+    
+    # No suitable player found
+    _audio_available = False
+    _audio_player_command = None
+    return (False, None)
 
 
 def is_audio_playback_available() -> bool:
     """Check if audio playback is available.
 
     Returns:
-        True if afplay is available on macOS.
+        True if a suitable audio player is available on this platform.
     """
-    return _check_afplay_available()
+    available, _ = _check_audio_available()
+    return available
 
 
 def get_audio_unavailable_message() -> str:
@@ -166,9 +192,15 @@ def get_audio_unavailable_message() -> str:
     Returns:
         Message explaining the situation.
     """
-    if sys.platform != "darwin":
-        return "Audio playback is only supported on macOS"
-    return "afplay not found (should be included with macOS)"
+    if sys.platform == "darwin":
+        return "afplay not found (should be included with macOS)"
+    elif sys.platform.startswith("linux"):
+        return (
+            "No suitable audio player found. "
+            "Please install one of: paplay, aplay, mpv, ffplay, or play (sox)"
+        )
+    else:
+        return f"Audio playback not supported on {sys.platform}"
 
 
 # Track running audio process for stopping (only one at a time)
@@ -200,7 +232,11 @@ def play_audio_files(
 ) -> bool:
     """Play a list of audio files sequentially (non-blocking).
 
-    Uses afplay on macOS. Each file plays in sequence via subprocess.
+    Uses appropriate audio player for the platform:
+    - macOS: afplay
+    - Linux: paplay, aplay, mpv, ffplay, or play (sox)
+    
+    Each file plays in sequence via subprocess.
     Calling this function while audio is playing will stop the current
     audio and start the new playback (interruptible).
 
@@ -216,7 +252,8 @@ def play_audio_files(
     if not files:
         return True
 
-    if not _check_afplay_available():
+    available, player_cmd = _check_audio_available()
+    if not available:
         if on_error:
             on_error(get_audio_unavailable_message())
         return False
@@ -233,8 +270,29 @@ def play_audio_files(
     # This is non-blocking as we don't wait for the process
     try:
         # Build command to play all files sequentially
-        # Using shell to chain commands: afplay f1 && afplay f2 && ...
-        cmds = [f'afplay "{f}"' for f in existing_files]
+        # Using shell to chain commands: player f1 && player f2 && ...
+        if player_cmd == "afplay":
+            # macOS afplay command
+            cmds = [f'{player_cmd} "{f}"' for f in existing_files]
+        else:
+            # Linux players - some may need different syntax
+            if player_cmd in ("aplay", "paplay"):
+                # aplay and paplay take filename directly
+                cmds = [f'{player_cmd} "{f}"' for f in existing_files]
+            elif player_cmd == "mpv":
+                # mpv can play multiple files in one command
+                files_str = " ".join(f'"{f}"' for f in existing_files)
+                cmds = [f'{player_cmd} {files_str}']
+            elif player_cmd == "ffplay":
+                # ffplay takes filename directly
+                cmds = [f'{player_cmd} -autoexit "{f}"' for f in existing_files]
+            elif player_cmd == "play":
+                # sox play command
+                cmds = [f'{player_cmd} "{f}"' for f in existing_files]
+            else:
+                # Fallback to simple command
+                cmds = [f'{player_cmd} "{f}"' for f in existing_files]
+        
         full_cmd = " && ".join(cmds)
 
         # Use start_new_session=True to create a new process group
@@ -315,6 +373,7 @@ def play_audio_by_index(
 
 def reset_audio_cache() -> None:
     """Reset the module-level cache (useful for testing)."""
-    global _afplay_available, _running_process
-    _afplay_available = None
+    global _audio_available, _audio_player_command, _running_process
+    _audio_available = None
+    _audio_player_command = None
     _running_process = None

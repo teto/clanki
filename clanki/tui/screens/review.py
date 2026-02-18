@@ -18,6 +18,7 @@ from textual.screen import Screen
 from textual.widgets import Static
 
 from ...audio import (
+    get_audio_unavailable_message,
     is_audio_playback_available,
     play_audio_by_index,
     play_audio_for_side,
@@ -375,7 +376,7 @@ class ReviewScreen(Screen[None]):
 
         if not is_audio_playback_available():
             self.notify(
-                "Audio playback is only supported on macOS",
+                get_audio_unavailable_message(),
                 severity="warning",
             )
             return
@@ -501,7 +502,7 @@ class ReviewScreen(Screen[None]):
 
         if not is_audio_playback_available():
             self.notify(
-                "Audio playback is only supported on macOS",
+                get_audio_unavailable_message(),
                 severity="warning",
             )
             return
@@ -520,7 +521,7 @@ class ReviewScreen(Screen[None]):
         # If trying to enable audio, check if it's available
         if not state.audio_enabled and not is_audio_playback_available():
             self.notify(
-                "Audio playback is only supported on macOS",
+                get_audio_unavailable_message(),
                 title="Audio not available",
                 severity="warning",
                 timeout=5,

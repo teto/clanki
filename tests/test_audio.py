@@ -9,7 +9,8 @@ import pytest
 from clanki.audio import (
     AUDIO_ICON,
     AudioPlaceholder,
-    _check_afplay_available,
+    _check_audio_available,
+    get_audio_unavailable_message,
     is_audio_playback_available,
     parse_audio_placeholders,
     play_audio_by_index,
@@ -174,10 +175,10 @@ class TestResolveAudioFiles:
         assert result[1] == file2
 
 
-class TestAfplayAvailability:
-    """Tests for afplay availability checking."""
+class TestAudioAvailability:
+    """Tests for audio availability checking."""
 
-    def test_available_on_macos(self):
+    def test_available_on_macos_with_afplay(self):
         """afplay should be detected on macOS when available."""
         reset_audio_cache()
 
@@ -185,36 +186,108 @@ class TestAfplayAvailability:
             patch("sys.platform", "darwin"),
             patch("shutil.which", return_value="/usr/bin/afplay"),
         ):
-            result = _check_afplay_available()
-            assert result is True
+            available, cmd = _check_audio_available()
+            assert available is True
+            assert cmd == "afplay"
 
         reset_audio_cache()
 
-    def test_unavailable_on_non_macos(self):
-        """afplay should not be available on non-macOS."""
-        reset_audio_cache()
-
-        with patch("sys.platform", "linux"):
-            result = _check_afplay_available()
-            assert result is False
-
-        reset_audio_cache()
-
-    def test_unavailable_when_not_found(self):
-        """afplay should not be available when not in PATH."""
+    def test_unavailable_on_macos_without_afplay(self):
+        """afplay should not be available when not in PATH on macOS."""
         reset_audio_cache()
 
         with (
             patch("sys.platform", "darwin"),
             patch("shutil.which", return_value=None),
         ):
-            result = _check_afplay_available()
-            assert result is False
+            available, cmd = _check_audio_available()
+            assert available is False
+            assert cmd is None
+
+        reset_audio_cache()
+
+    def test_available_on_linux_with_aplay(self):
+        """aplay should be detected on Linux when available."""
+        reset_audio_cache()
+
+        def mock_which(player):
+            if player == "aplay":
+                return "/usr/bin/aplay"
+            return None
+
+        with (
+            patch("sys.platform", "linux"),
+            patch("shutil.which", side_effect=mock_which),
+        ):
+            available, cmd = _check_audio_available()
+            assert available is True
+            assert cmd == "aplay"
+
+        reset_audio_cache()
+
+    def test_available_on_linux_with_paplay(self):
+        """paplay should be preferred on Linux when available."""
+        reset_audio_cache()
+
+        def mock_which(player):
+            if player in ["paplay", "aplay"]:
+                return f"/usr/bin/{player}"
+            return None
+
+        with (
+            patch("sys.platform", "linux"),
+            patch("shutil.which", side_effect=mock_which),
+        ):
+            available, cmd = _check_audio_available()
+            assert available is True
+            assert cmd == "paplay"  # paplay should be preferred over aplay
+
+        reset_audio_cache()
+
+    def test_available_on_linux_with_mpv(self):
+        """mpv should be used on Linux when preferred players not available."""
+        reset_audio_cache()
+
+        def mock_which(player):
+            if player == "mpv":
+                return "/usr/bin/mpv"
+            return None
+
+        with (
+            patch("sys.platform", "linux"),
+            patch("shutil.which", side_effect=mock_which),
+        ):
+            available, cmd = _check_audio_available()
+            assert available is True
+            assert cmd == "mpv"
+
+        reset_audio_cache()
+
+    def test_unavailable_on_linux_without_players(self):
+        """Should not be available on Linux when no suitable players found."""
+        reset_audio_cache()
+
+        with patch("sys.platform", "linux"):
+            with patch("shutil.which", return_value=None):
+                available, cmd = _check_audio_available()
+                assert available is False
+                assert cmd is None
+
+        reset_audio_cache()
+
+    def test_unavailable_on_unsupported_platform(self):
+        """Should not be available on unsupported platforms."""
+        reset_audio_cache()
+
+        with patch("sys.platform", "win32"):
+            available, cmd = _check_audio_available()
+            assert available is False
+            assert cmd is None
 
         reset_audio_cache()
 
     def test_is_audio_playback_available_delegates(self):
-        """is_audio_playback_available should delegate to _check_afplay_available."""
+        """is_audio_playback_available should use _check_audio_available."""
         reset_audio_cache()
 
         with (
@@ -223,6 +296,43 @@ class TestAfplayAvailability:
         ):
             result = is_audio_playback_available()
             assert result is True
+
+        reset_audio_cache()
+
+    def test_unavailable_message_on_linux(self):
+        """Should provide helpful message on Linux when no players available."""
+        reset_audio_cache()
+
+        with patch("sys.platform", "linux"):
+            with patch("shutil.which", return_value=None):
+                from clanki.audio import get_audio_unavailable_message
+                msg = get_audio_unavailable_message()
+                assert "No suitable audio player found" in msg
+                assert "paplay" in msg
+                assert "aplay" in msg
+
+        reset_audio_cache()
+
+    def test_unavailable_message_on_macos(self):
+        """Should provide macOS-specific message when afplay not available."""
+        reset_audio_cache()
+
+        with patch("sys.platform", "darwin"):
+            with patch("shutil.which", return_value=None):
+                from clanki.audio import get_audio_unavailable_message
+                msg = get_audio_unavailable_message()
+                assert "afplay not found" in msg
+
+        reset_audio_cache()
+
+    def test_unavailable_message_on_unsupported_platform(self):
+        """Should provide generic message on unsupported platforms."""
+        reset_audio_cache()
+
+        with patch("sys.platform", "win32"):
+            from clanki.audio import get_audio_unavailable_message
+            msg = get_audio_unavailable_message()
+            assert "Audio playback not supported" in msg
 
         reset_audio_cache()
 
@@ -236,17 +346,74 @@ class TestPlayAudioFiles:
         assert result is True
 
     def test_unavailable_returns_false(self, tmp_path):
-        """Should return False when afplay unavailable."""
+        """Should return False when audio unavailable."""
         reset_audio_cache()
 
         audio_file = tmp_path / "test.mp3"
         audio_file.touch()
 
         with patch("sys.platform", "linux"):
-            errors = []
-            result = play_audio_files([audio_file], on_error=errors.append)
-            assert result is False
-            assert len(errors) == 1
+            with patch("shutil.which", return_value=None):
+                errors = []
+                result = play_audio_files([audio_file], on_error=errors.append)
+                assert result is False
+                assert len(errors) == 1
+
+        reset_audio_cache()
+
+    def test_plays_with_aplay_on_linux(self, tmp_path):
+        """Should play files with aplay on Linux."""
+        reset_audio_cache()
+
+        audio_file = tmp_path / "test.mp3"
+        audio_file.touch()
+
+        def mock_which(player):
+            if player == "aplay":
+                return "/usr/bin/aplay"
+            return None
+
+        with (
+            patch("sys.platform", "linux"),
+            patch("shutil.which", side_effect=mock_which),
+            patch("subprocess.Popen") as mock_popen,
+        ):
+            mock_popen.return_value = MagicMock()
+            result = play_audio_files([audio_file])
+            assert result is True
+            mock_popen.assert_called_once()
+            # Check that the command contains aplay
+            call_args = mock_popen.call_args[0][0]
+            assert "aplay" in call_args
+            assert str(audio_file) in call_args
+
+        reset_audio_cache()
+
+    def test_plays_with_paplay_on_linux(self, tmp_path):
+        """Should play files with paplay on Linux."""
+        reset_audio_cache()
+
+        audio_file = tmp_path / "test.mp3"
+        audio_file.touch()
+
+        def mock_which(player):
+            if player in ["paplay", "aplay"]:
+                return f"/usr/bin/{player}"
+            return None
+
+        with (
+            patch("sys.platform", "linux"),
+            patch("shutil.which", side_effect=mock_which),
+            patch("subprocess.Popen") as mock_popen,
+        ):
+            mock_popen.return_value = MagicMock()
+            result = play_audio_files([audio_file])
+            assert result is True
+            mock_popen.assert_called_once()
+            # Check that the command contains paplay (preferred over aplay)
+            call_args = mock_popen.call_args[0][0]
+            assert "paplay" in call_args
+            assert str(audio_file) in call_args
 
         reset_audio_cache()
 
